@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Family Notice Board</title>
+<style>
+  body { margin:0; background:#101828; color:#fff; font-family:Arial,sans-serif; text-align:center; }
+  .screen { display:none; padding:24px; }
+  h1 { color:#fdb022; }
+  input, textarea, button { display:block; box-sizing:border-box; width:100%; max-width:420px;
+    margin:12px auto; padding:14px; font-size:20px; border-radius:10px; border:2px solid #475467; }
+  button { background:#fdb022; color:#101828; font-weight:bold; cursor:pointer; }
+  button:focus { border-color:#fff; }
+  .note { background:#fff; color:#101828; border-radius:16px; padding:20px; margin:16px auto;
+    max-width:900px; font-size:34px; text-align:left; word-wrap:break-word; }
+  .note small { display:block; font-size:20px; color:#667085; margin-top:8px; }
+  #popup { display:none; position:fixed; top:0; left:0; right:0; bottom:0; background:#fdb022;
+    color:#101828; padding:12% 6%; font-size:56px; font-weight:bold; word-wrap:break-word; overflow:hidden; }
+  #code { font-size:28px; letter-spacing:3px; }
+</style>
+</head>
+<body>
+
+<div class="screen" id="home">
+  <h1>Family Notice Board</h1>
+  <button id="btnTv">This is the TV</button>
+  <button id="btnPhone">This is a phone</button>
+</div>
+
+<div class="screen" id="tv">
+  <h1>Family Notice Board</h1>
+  <p>Family code: <b id="code"></b></p>
+  <p id="status">Connecting...</p>
+  <div id="list"></div>
+</div>
+
+<div class="screen" id="phone">
+  <h1>Send to TV</h1>
+  <input id="famCode" placeholder="Family code shown on TV" autocapitalize="off">
+  <input id="name" placeholder="Your name" maxlength="20">
+  <textarea id="msg" rows="4" placeholder="Your message" maxlength="200"></textarea>
+  <button id="send">Send</button>
+  <p id="result"></p>
+</div>
+
+<div id="popup"></div>
+
+<script>
+// Old TV browsers may lack newer JavaScript, so this uses the older style.
+var SERVER = "https://ntfy.sh/";
+var seen = {};
+var firstLoad = true;
+
+function $(id) { return document.getElementById(id); }
+function save(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+function load(k) { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }
+function show(id) { $("home").style.display = "none"; $(id).style.display = "block"; }
+function topic(code) { return "famboard-" + code; }
+
+function newCode() {
+  var chars = "abcdefghjkmnpqrstuvwxyz23456789", c = "";
+  for (var i = 0; i < 10; i++) c += chars.charAt(Math.floor(Math.random() * chars.length));
+  return c;
+}
+
+/* ---------- TV ---------- */
+function startTv() {
+  var code = load("tvCode") || newCode();
+  save("tvCode", code);
+  $("code").textContent = code;
+  show("tv");
+  poll(code);
+}
+
+function poll(code) {
+  var x = new XMLHttpRequest();
+  x.open("GET", SERVER + topic(code) + "/json?poll=1&since=12h&t=" + Date.now());
+  x.timeout = 15000;
+  x.onload = function () {
+    if (x.status === 200) {
+      $("status").textContent = "Connected";
+      handle(x.responseText);
+    } else {
+      $("status").textContent = "Server busy, retrying...";
+    }
+  };
+  x.onerror = x.ontimeout = function () { $("status").textContent = "No internet, retrying..."; };
+  x.onloadend = function () { setTimeout(function () { poll(code); }, 8000); };
+  x.send();
+}
+
+function handle(text) {
+  var lines = text.split("\n");
+  for (var i = 0; i < lines.length; i++) {
+    try {
+      var item = JSON.parse(lines[i]);
+      if (item.event !== "message" || seen[item.id]) continue;
+      seen[item.id] = true;
+      var data = JSON.parse(item.message);
+      addNote(data, item.time);
+      if (!firstLoad) popup(data);
+    } catch (e) {} // skip empty or invalid lines
+  }
+  firstLoad = false;
+}
+
+function addNote(data, time) {
+  var note = document.createElement("div");
+  note.className = "note";
+  note.textContent = data.text; // textContent stops anyone injecting code
+  var info = document.createElement("small");
+  info.textContent = data.name + " - " + new Date(time * 1000).toLocaleTimeString();
+  note.appendChild(info);
+  var list = $("list");
+  list.insertBefore(note, list.firstChild);
+  while (list.children.length > 5) list.removeChild(list.lastChild);
+}
+
+var popupTimer;
+function popup(data) {
+  $("popup").textContent = data.name + ": " + data.text;
+  $("popup").style.display = "block";
+  clearTimeout(popupTimer);
+  popupTimer = setTimeout(function () { $("popup").style.display = "none"; }, 10000);
+}
+
+/* ---------- Phone ---------- */
+function startPhone() {
+  $("famCode").value = load("famCode");
+  $("name").value = load("name");
+  show("phone");
+}
+
+function sendMessage() {
+  var code = $("famCode").value.trim().toLowerCase();
+  var name = $("name").value.trim();
+  var text = $("msg").value.trim();
+  if (!code || !name || !text) { $("result").textContent = "Please fill all three boxes."; return; }
+  save("famCode", code);
+  save("name", name);
+  $("send").disabled = true;
+  $("result").textContent = "Sending...";
+  var x = new XMLHttpRequest();
+  x.open("POST", SERVER + encodeURIComponent(topic(code)));
+  x.timeout = 15000;
+  x.onload = function () {
+    if (x.status === 200) { $("msg").value = ""; $("result").textContent = "Sent to TV!"; }
+    else $("result").textContent = "Could not send. Wait a minute and try again.";
+  };
+  x.onerror = x.ontimeout = function () { $("result").textContent = "No internet. Try again."; };
+  x.onloadend = function () { $("send").disabled = false; };
+  x.send(JSON.stringify({ name: name, text: text }));
+}
+
+$("btnTv").onclick = startTv;
+$("btnPhone").onclick = startPhone;
+$("send").onclick = sendMessage;
+$("home").style.display = "block";
+$("btnTv").focus();
+</script>
+</body>
+</html>
